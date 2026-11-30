@@ -4,6 +4,8 @@ import React, { useState, useEffect, useId } from 'react';
 import { PaymentLinkData, BrandingDetails } from '@/types/onboarding';
 import { generateQRSvg } from '@/lib/qr';
 import { toDecimalString } from '@/lib/i18n/format';
+import { calculateTax, enteredAmount, formatTaxLabel, toAssetAmountString } from '@/lib/tax';
+import { useTaxRates } from '@/lib/tax-store';
 
 interface StepPaymentLinkProps {
   branding: BrandingDetails;
@@ -19,13 +21,31 @@ export default function StepPaymentLink({
   onBack,
 }: StepPaymentLinkProps) {
   const [title, setTitle] = useState(initialData.title || 'First Test Order');
-  const [amount, setAmount] = useState(initialData.amount || '10.00');
+  // For taxed links `amount` holds the total, so restore what was entered.
+  const [amount, setAmount] = useState(
+    initialData.tax
+      ? toAssetAmountString(enteredAmount(initialData.tax), initialData.currency)
+      : initialData.amount || '10.00'
+  );
   const [currency, setCurrency] = useState<'USDC' | 'EURC' | 'XLM'>(
     initialData.currency || 'USDC'
   );
   const [description, setDescription] = useState(
     initialData.description || 'Test payment link created during FacilPay merchant onboarding'
   );
+  const [maxUses, setMaxUses] = useState<string>(
+    initialData.maxUses != null ? String(initialData.maxUses) : ''
+  );
+  const [expiresAt, setExpiresAt] = useState<string>(
+    initialData.expiresAt ? initialData.expiresAt.slice(0, 16) : ''
+  );
+
+  const taxRates = useTaxRates();
+  const [taxRateId, setTaxRateId] = useState<string>(initialData.tax?.rateId ?? '');
+  const selectedTaxRate = taxRates.find((r) => r.id === taxRateId);
+  const parsedAmount = parseFloat(amount);
+  const taxPreview =
+    selectedTaxRate && parsedAmount > 0 ? calculateTax(parsedAmount, selectedTaxRate, currency) : null;
 
   const [paymentData, setPaymentData] = useState<PaymentLinkData | null>(
     initialData.id ? initialData : null
@@ -43,6 +63,22 @@ export default function StepPaymentLink({
     if (!amount || parseFloat(amount) <= 0 || isNaN(parseFloat(amount))) {
       errs.amount = 'Please enter a valid amount greater than 0';
     }
+    // Validate maxUses: must be a positive integer when provided
+    if (maxUses !== '') {
+      const parsed = parseInt(maxUses, 10);
+      if (isNaN(parsed) || parsed < 1 || String(parsed) !== maxUses.trim()) {
+        errs.maxUses = 'Usage limit must be a whole number greater than 0';
+      }
+    }
+    // Validate expiresAt: must not be in the past when provided
+    if (expiresAt !== '') {
+      const expDate = new Date(expiresAt);
+      if (isNaN(expDate.getTime())) {
+        errs.expiresAt = 'Enter a valid expiry date and time';
+      } else if (expDate.getTime() <= Date.now()) {
+        errs.expiresAt = 'Expiry must be in the future';
+      }
+    }
 
     setErrors(errs);
     if (Object.keys(errs).length > 0) return null;
@@ -51,15 +87,22 @@ export default function StepPaymentLink({
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://pay.facilpay.io';
     const payUrl = `${origin}/pay/${linkId}`;
 
+    const tax = selectedTaxRate ? calculateTax(parseFloat(amount), selectedTaxRate, currency) : undefined;
+
     const newPaymentLink: PaymentLinkData = {
       id: linkId,
       title: title.trim(),
-      amount: toDecimalString(amount, 2),
+      // Always the amount the customer pays (tax included when a rate is applied)
+      amount: tax ? toAssetAmountString(tax.total, currency) : toDecimalString(amount, 2),
       currency,
       description: description.trim(),
       paymentUrl: payUrl,
       createdAt: new Date().toISOString(),
       status: 'active',
+      ...(tax ? { tax } : {}),
+      maxUses: maxUses !== '' ? parseInt(maxUses, 10) : null,
+      useCount: 0,
+      expiresAt: expiresAt !== '' ? new Date(expiresAt).toISOString() : null,
     };
 
     setPaymentData(newPaymentLink);
@@ -189,6 +232,35 @@ export default function StepPaymentLink({
             </div>
           </div>
 
+          {/* Tax Rate */}
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
+              Tax Rate (Optional)
+            </label>
+            <select
+              value={taxRateId}
+              onChange={(e) => setTaxRateId(e.target.value)}
+              className="w-full rounded-xl border border-zinc-300 px-3.5 py-2.5 text-sm transition-all focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+            >
+              <option value="">No tax</option>
+              {taxRates.map((rate) => (
+                <option key={rate.id} value={rate.id}>
+                  {formatTaxLabel(rate)}
+                </option>
+              ))}
+            </select>
+            {taxRates.length === 0 && (
+              <p className="mt-1 text-xs text-zinc-500">Add tax rates under Settings → Tax.</p>
+            )}
+            {taxPreview && (
+              <div className="mt-2 space-y-0.5 rounded-xl border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+                <div className="flex justify-between"><span>Subtotal</span><span>{toAssetAmountString(taxPreview.subtotal, currency)} {currency}</span></div>
+                <div className="flex justify-between"><span>{formatTaxLabel(taxPreview)}</span><span>{toAssetAmountString(taxPreview.taxAmount, currency)} {currency}</span></div>
+                <div className="flex justify-between font-semibold text-zinc-900 dark:text-white"><span>Total</span><span>{toAssetAmountString(taxPreview.total, currency)} {currency}</span></div>
+              </div>
+            )}
+          </div>
+
           {/* Description */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
@@ -201,6 +273,54 @@ export default function StepPaymentLink({
               onChange={(e) => setDescription(e.target.value)}
               className="w-full rounded-xl border border-zinc-300 px-3.5 py-2 text-sm transition-all focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
             />
+          </div>
+
+          {/* Usage Limit & Expiry */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
+                Usage Limit (Optional)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Unlimited"
+                value={maxUses}
+                onChange={(e) => {
+                  setMaxUses(e.target.value);
+                  if (errors.maxUses) setErrors((prev) => ({ ...prev, maxUses: '' }));
+                }}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono transition-all focus:outline-none dark:bg-zinc-900 dark:text-white ${
+                  errors.maxUses
+                    ? 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-200 dark:border-rose-600'
+                    : 'border-zinc-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-zinc-700'
+                }`}
+              />
+              {errors.maxUses && <p className="mt-1 text-xs text-rose-500">{errors.maxUses}</p>}
+              <p className="mt-1 text-[11px] text-zinc-400">Leave blank for unlimited uses</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
+                Expiry Date &amp; Time (Optional)
+              </label>
+              <input
+                type="datetime-local"
+                value={expiresAt}
+                onChange={(e) => {
+                  setExpiresAt(e.target.value);
+                  if (errors.expiresAt) setErrors((prev) => ({ ...prev, expiresAt: '' }));
+                }}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm transition-all focus:outline-none dark:bg-zinc-900 dark:text-white ${
+                  errors.expiresAt
+                    ? 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-200 dark:border-rose-600'
+                    : 'border-zinc-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 dark:border-zinc-700'
+                }`}
+              />
+              {errors.expiresAt && <p className="mt-1 text-xs text-rose-500">{errors.expiresAt}</p>}
+              <p className="mt-1 text-[11px] text-zinc-400">Leave blank for no expiry</p>
+            </div>
           </div>
 
           {/* Refresh / Update Link Button */}
@@ -261,12 +381,26 @@ export default function StepPaymentLink({
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-zinc-500 px-1">
-                  <span>Price: <strong className="text-zinc-800 dark:text-zinc-200">${amount} {currency}</strong></span>
+                  <span>Price: <strong className="text-zinc-800 dark:text-zinc-200">${paymentData.amount} {paymentData.currency}</strong>{paymentData.tax && <> · {formatTaxLabel(paymentData.tax)}</>}</span>
                   <span className="inline-flex items-center gap-1 text-emerald-600">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     Ready to Test
                   </span>
                 </div>
+                {(maxUses !== '' || expiresAt !== '') && (
+                  <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-zinc-500">
+                    {maxUses !== '' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-sky-700 border border-sky-100 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-900">
+                        Max {maxUses} use{parseInt(maxUses) !== 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {expiresAt !== '' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-amber-700 border border-amber-100 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900">
+                        Expires {new Date(expiresAt).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
