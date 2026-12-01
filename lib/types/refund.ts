@@ -9,6 +9,7 @@ import type { AssetType } from "./asset";
 /** Lowercase status values exactly as returned by the API. */
 export const REFUND_STATUSES = [
   "pending",
+  "pending_approval",
   "processing",
   "completed",
   "failed",

@@ -71,6 +71,7 @@ export interface SavedDestination {
   /** Stellar G... or federation address name*domain.com */
   address: string;
   resolvedAddress?: string;
+  asset?: AssetType;
   memo?: string;
   memoType?: "text" | "id" | "hash";
   isExchange?: boolean;
