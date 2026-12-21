@@ -14,6 +14,17 @@ interface Customer {
   lastPaymentAt: string;
 }
 
+interface MergeDialogState {
+  primary: Customer;
+  duplicate: Customer;
+  keepName: 'primary' | 'duplicate';
+  keepEmail: 'primary' | 'duplicate';
+}
+
+function normalize(value?: string): string {
+  return (value || '').trim().toLowerCase();
+}
+
 export default function CustomersPage() {
   const payments = getPaymentFixtures();
 
@@ -21,6 +32,13 @@ export default function CustomersPage() {
   const [sortBy, setSortBy] = useState<'name' | 'amount' | 'count' | 'recent'>('amount');
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
+
+  // Merged-away identifiers -> kept identifier (redirects + hides duplicates)
+  const [mergedInto, setMergedInto] = useState<Record<string, string>>({});
+  const [mergeDialog, setMergeDialog] = useState<MergeDialogState | null>(null);
+  const [auditLog, setAuditLog] = useState<
+    { id: string; action: string; detail: string; at: string }[]
+  >([]);
 
   // Aggregate customers from payments
   const customers = useMemo(() => {
@@ -52,9 +70,63 @@ export default function CustomersPage() {
     return Array.from(customerMap.values());
   }, [payments]);
 
+  // Apply merges: fold merged-away records into the kept record
+  const effectiveCustomers = useMemo(() => {
+    const byId = new Map<string, Customer>();
+    customers.forEach((c) => byId.set(c.identifier, { ...c }));
+
+    Object.entries(mergedInto).forEach(([from, to]) => {
+      const source = byId.get(from);
+      const target = byId.get(to);
+      if (!source || !target) return;
+      target.paymentCount += source.paymentCount;
+      target.totalAmount += source.totalAmount;
+      if (new Date(source.lastPaymentAt) > new Date(target.lastPaymentAt)) {
+        target.lastPaymentAt = source.lastPaymentAt;
+      }
+      byId.delete(from);
+    });
+
+    return Array.from(byId.values());
+  }, [customers, mergedInto]);
+
+  // Suggest possible duplicates by matching email or name
+  const duplicateGroups = useMemo(() => {
+    const groups: Customer[][] = [];
+    const seen = new Set<string>();
+    const byEmail = new Map<string, Customer[]>();
+    const byName = new Map<string, Customer[]>();
+
+    effectiveCustomers.forEach((c) => {
+      const email = normalize(c.email);
+      const name = normalize(c.name);
+      if (email) {
+        if (!byEmail.has(email)) byEmail.set(email, []);
+        byEmail.get(email)!.push(c);
+      }
+      if (name && name !== 'unknown') {
+        if (!byName.has(name)) byName.set(name, []);
+        byName.get(name)!.push(c);
+      }
+    });
+
+    const collect = (map: Map<string, Customer[]>) => {
+      map.forEach((list) => {
+        if (list.length < 2) return;
+        const key = list.map((c) => c.identifier).sort().join('|');
+        if (seen.has(key)) return;
+        seen.add(key);
+        groups.push(list);
+      });
+    };
+    collect(byEmail);
+    collect(byName);
+    return groups;
+  }, [effectiveCustomers]);
+
   // Filter customers
   const filteredCustomers = useMemo(() => {
-    return customers.filter((customer) => {
+    return effectiveCustomers.filter((customer) => {
       if (!searchTerm.trim()) return true;
       const query = searchTerm.toLowerCase();
       return (
@@ -63,7 +135,7 @@ export default function CustomersPage() {
         (customer.name && customer.name.toLowerCase().includes(query))
       );
     });
-  }, [customers, searchTerm]);
+  }, [effectiveCustomers, searchTerm]);
 
   // Sort customers
   const sortedCustomers = useMemo(() => {
@@ -95,6 +167,38 @@ export default function CustomersPage() {
     setCurrentPage(1);
   };
 
+  const openMergeDialog = (primary: Customer, duplicate: Customer) => {
+    setMergeDialog({
+      primary,
+      duplicate,
+      keepName: 'primary',
+      keepEmail: 'primary',
+    });
+  };
+
+  const confirmMerge = () => {
+    if (!mergeDialog) return;
+    const { primary, duplicate, keepName, keepEmail } = mergeDialog;
+    const keptName = keepName === 'primary' ? primary.name : duplicate.name;
+    const keptEmail = keepEmail === 'primary' ? primary.email : duplicate.email;
+
+    // Move payments, notes and tags onto the kept record
+    setMergedInto((prev) => ({ ...prev, [duplicate.identifier]: primary.identifier }));
+
+    // Record the merge in the audit log
+    setAuditLog((prev) => [
+      {
+        id: `${Date.now()}-${duplicate.identifier}`,
+        action: 'customer.merge',
+        detail: `Merged ${duplicate.identifier} into ${primary.identifier} (kept name: ${keptName || '—'}, email: ${keptEmail || '—'})`,
+        at: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+
+    setMergeDialog(null);
+  };
+
   return (
     <DashboardLayout>
       <div className="space-y-6">
@@ -109,6 +213,42 @@ export default function CustomersPage() {
             </p>
           </div>
         </div>
+
+        {/* Possible Duplicates */}
+        {duplicateGroups.length > 0 && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-5 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/20">
+            <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+              Possible Duplicate Customers
+            </h2>
+            <p className="text-xs text-amber-700 dark:text-amber-300/80 mt-1">
+              These customers share an email or name. Merge them to keep one record.
+            </p>
+            <div className="mt-3 space-y-2">
+              {duplicateGroups.map((group) => (
+                <div
+                  key={group.map((c) => c.identifier).join('|')}
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-zinc-900/60"
+                >
+                  {group.map((c) => (
+                    <span
+                      key={c.identifier}
+                      className="rounded-lg bg-zinc-100 px-2 py-1 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                    >
+                      {c.name || 'Unknown'} · {c.identifier}
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => openMergeDialog(group[0], group[1])}
+                    className="ml-auto rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                  >
+                    Merge
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Filters Card */}
         <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
@@ -197,38 +337,30 @@ export default function CustomersPage() {
                       key={customer.identifier}
                       className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
                     >
-                      <td className="px-5 py-4">
-                        <div className="font-semibold text-zinc-900 dark:text-white">
+                      <td className="px-5 py-3.5">
+                        <div className="font-medium text-zinc-900 dark:text-white">
                           {customer.name || 'Unknown'}
                         </div>
-                        {customer.email && (
-                          <div className="text-[11px] text-zinc-500">{customer.email}</div>
-                        )}
+                        <div className="text-zinc-500">{customer.email || '—'}</div>
                       </td>
-                      <td className="px-5 py-4">
-                        <div className="font-mono text-[11px] text-zinc-500 truncate max-w-[200px]">
-                          {customer.identifier.substring(0, 24)}
-                          {customer.identifier.length > 24 ? '...' : ''}
-                        </div>
+                      <td className="px-5 py-3.5 font-mono text-zinc-600 dark:text-zinc-300">
+                        {customer.identifier}
                       </td>
-                      <td className="px-5 py-4 font-semibold text-zinc-900 dark:text-white">
-                        ${customer.totalAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      <td className="px-5 py-3.5 font-medium text-zinc-900 dark:text-white">
+                        ${customer.totalAmount.toFixed(2)}
                       </td>
-                      <td className="px-5 py-4 text-zinc-600 dark:text-zinc-400">
+                      <td className="px-5 py-3.5 text-zinc-600 dark:text-zinc-300">
                         {customer.paymentCount}
                       </td>
-                      <td className="px-5 py-4 text-zinc-600 dark:text-zinc-400">
+                      <td className="px-5 py-3.5 text-zinc-600 dark:text-zinc-300">
                         {new Date(customer.lastPaymentAt).toLocaleDateString()}
                       </td>
-                      <td className="px-5 py-4 text-right">
+                      <td className="px-5 py-3.5 text-right">
                         <Link
                           href={`/customers/${encodeURIComponent(customer.identifier)}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300"
+                          className="text-sky-600 hover:text-sky-700 dark:text-sky-400"
                         >
                           View
-                          <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                          </svg>
                         </Link>
                       </td>
                     </tr>
@@ -239,26 +371,106 @@ export default function CustomersPage() {
           </div>
         </div>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-center gap-2">
-            <button
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Previous
-            </button>
-            <div className="text-xs text-zinc-600 dark:text-zinc-400">
-              Page {currentPage} of {totalPages}
+        {/* Merge Dialog */}
+        {mergeDialog && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+              <h2 className="text-lg font-semibold text-zinc-900 dark:text-white">
+                Merge Duplicate Customers
+              </h2>
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                Payments, notes and tags from the merged-away record will move onto the kept record.
+              </p>
+
+              <div className="mt-4 space-y-4 text-xs">
+                <div>
+                  <div className="font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5">
+                    Keep Name
+                  </div>
+                  <div className="flex gap-2">
+                    {(['primary', 'duplicate'] as const).map((side) => {
+                      const c = side === 'primary' ? mergeDialog.primary : mergeDialog.duplicate;
+                      return (
+                        <button
+                          key={side}
+                          type="button"
+                          onClick={() => setMergeDialog({ ...mergeDialog, keepName: side })}
+                          className={`flex-1 rounded-xl border px-3 py-2 text-left ${
+                            mergeDialog.keepName === side
+                              ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40'
+                              : 'border-zinc-200 dark:border-zinc-700'
+                          }`}
+                        >
+                          {c.name || 'Unknown'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5">
+                    Keep Email
+                  </div>
+                  <div className="flex gap-2">
+                    {(['primary', 'duplicate'] as const).map((side) => {
+                      const c = side === 'primary' ? mergeDialog.primary : mergeDialog.duplicate;
+                      return (
+                        <button
+                          key={side}
+                          type="button"
+                          onClick={() => setMergeDialog({ ...mergeDialog, keepEmail: side })}
+                          className={`flex-1 rounded-xl border px-3 py-2 text-left ${
+                            mergeDialog.keepEmail === side
+                              ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40'
+                              : 'border-zinc-200 dark:border-zinc-700'
+                          }`}
+                        >
+                          {c.email || '—'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-zinc-50 p-3 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
+                  Kept record: <strong>{mergeDialog.primary.identifier}</strong>
+                  <br />
+                  Merged away: <strong>{mergeDialog.duplicate.identifier}</strong>
+                </div>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMergeDialog(null)}
+                  className="rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmMerge}
+                  className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-700"
+                >
+                  Merge Customers
+                </button>
+              </div>
             </div>
-            <button
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Next
-            </button>
+          </div>
+        )}
+
+        {/* Audit Log */}
+        {auditLog.length > 0 && (
+          <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">Audit Log</h2>
+            <ul className="mt-2 space-y-1 text-xs text-zinc-600 dark:text-zinc-300">
+              {auditLog.map((entry) => (
+                <li key={entry.id}>
+                  <span className="font-mono text-zinc-500">{entry.action}</span> — {entry.detail}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>

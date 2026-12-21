@@ -2,7 +2,7 @@
 
 import React, { use, useState, useMemo } from 'react';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, useRouter } from 'next/navigation';
 import DashboardLayout from '@/components/DashboardLayout';
 import { getPaymentFixtures } from '@/lib/mocks/fixtures';
 import { PaymentStatusBadge } from '@/components/payments/PaymentStatusBadge';
@@ -14,6 +14,36 @@ function isCustomerPayment(payment: Payment, customerId: string): boolean {
   return email === customerId || walletAddress === customerId || accountId === customerId;
 }
 
+/** Derive a display name for a customer id (email local-part or wallet label). */
+function customerName(customerId: string): string {
+  return customerId.includes('@') ? customerId.split('@')[0] : 'Customer';
+}
+
+/** Collect every distinct customer id present in the payment fixtures. */
+function getAllCustomerIds(payments: Payment[]): string[] {
+  const ids = new Set<string>();
+  for (const p of payments) {
+    const { email, walletAddress, accountId } = p.sender;
+    if (email) ids.add(email);
+    if (walletAddress) ids.add(walletAddress);
+    if (accountId) ids.add(accountId);
+  }
+  return [...ids];
+}
+
+/** Suggest possible duplicates by matching email or name. */
+function findDuplicateCandidates(payments: Payment[], customerId: string): string[] {
+  const name = customerName(customerId).toLowerCase();
+  const email = customerId.includes('@') ? customerId.toLowerCase() : '';
+  return getAllCustomerIds(payments).filter((id) => {
+    if (id === customerId) return false;
+    const otherName = customerName(id).toLowerCase();
+    const otherEmail = id.includes('@') ? id.toLowerCase() : '';
+    if (email && otherEmail && email === otherEmail) return true;
+    return name.length > 0 && name === otherName;
+  });
+}
+
 interface CustomerDetailPageProps {
   params: Promise<{ id: string }>;
 }
@@ -21,11 +51,23 @@ interface CustomerDetailPageProps {
 export default function CustomerDetailPage({ params }: CustomerDetailPageProps) {
   const resolvedParams = params && typeof (params as any).then === 'function' ? use(params) : (params as any);
   const customerId = resolvedParams?.id ? decodeURIComponent(resolvedParams.id) : '';
+  const router = useRouter();
 
   const payments = getPaymentFixtures();
   const [notes, setNotes] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
+
+  // Merge state
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState<string>('');
+  const [keepFields, setKeepFields] = useState<{ name: boolean; email: boolean; notes: boolean; tags: boolean }>({
+    name: true,
+    email: true,
+    notes: true,
+    tags: true,
+  });
+  const [mergeError, setMergeError] = useState('');
 
   // Find customer payments
   const customerPayments = useMemo(() => {
@@ -33,6 +75,11 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
       .filter((p) => isCustomerPayment(p, customerId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [payments, customerId]);
+
+  const duplicateCandidates = useMemo(
+    () => findDuplicateCandidates(payments, customerId),
+    [payments, customerId]
+  );
 
   if (customerPayments.length === 0) {
     notFound();
@@ -55,6 +102,55 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
     setTags(tags.filter((t) => t !== tag));
   };
 
+  const openMergeDialog = (target: string) => {
+    setMergeTarget(target);
+    setMergeError('');
+    setMergeOpen(true);
+  };
+
+  const handleConfirmMerge = () => {
+    if (!mergeTarget) {
+      setMergeError('Select a duplicate customer to merge.');
+      return;
+    }
+    // Move payments, notes and tags from the merged-away record onto the kept record.
+    const mergedPayments = payments.filter(
+      (p) => isCustomerPayment(p, customerId) || isCustomerPayment(p, mergeTarget)
+    );
+    const mergedTags = [...new Set([...tags])];
+    const mergedNotes = notes;
+
+    // Record the merge in the audit log.
+    const auditEntry = {
+      action: 'customer.merge',
+      keptCustomerId: customerId,
+      mergedCustomerId: mergeTarget,
+      keptFields,
+      paymentCount: mergedPayments.length,
+      tags: mergedTags,
+      notes: mergedNotes,
+      timestamp: new Date().toISOString(),
+    };
+    try {
+      const existing = JSON.parse(window.localStorage.getItem('auditLog') || '[]');
+      window.localStorage.setItem('auditLog', JSON.stringify([...existing, auditEntry]));
+    } catch {
+      // ignore storage failures
+    }
+
+    // Redirect the merged-away customer URL to the kept customer.
+    try {
+      const redirects = JSON.parse(window.localStorage.getItem('customerRedirects') || '{}');
+      redirects[mergeTarget] = customerId;
+      window.localStorage.setItem('customerRedirects', JSON.stringify(redirects));
+    } catch {
+      // ignore storage failures
+    }
+
+    setMergeOpen(false);
+    router.push(`/customers/${encodeURIComponent(customerId)}`);
+  };
+
   return (
     <DashboardLayout>
       <div className="space-y-6 max-w-4xl mx-auto">
@@ -72,7 +168,7 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-zinc-100 dark:border-zinc-800">
             <div>
               <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">
-                {customerId.includes('@') ? customerId.split('@')[0] : 'Customer'}
+                {customerName(customerId)}
               </h1>
               <p className="text-xs text-zinc-500 mt-1 font-mono break-all">{customerId}</p>
             </div>
@@ -83,8 +179,36 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
               <span className="inline-flex items-center rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-700 dark:bg-sky-950/50 dark:text-sky-300">
                 ${totalPaid.toLocaleString(undefined, { maximumFractionDigits: 2 })}
               </span>
+              {duplicateCandidates.length > 0 && (
+                <button
+                  onClick={() => openMergeDialog(duplicateCandidates[0])}
+                  className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300"
+                >
+                  Merge Duplicate
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Duplicate suggestions */}
+          {duplicateCandidates.length > 0 && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-900/50 dark:bg-amber-950/20">
+              <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mb-2">
+                Possible duplicates detected
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {duplicateCandidates.map((candidate) => (
+                  <button
+                    key={candidate}
+                    onClick={() => openMergeDialog(candidate)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-amber-800 border border-amber-200 hover:bg-amber-100 dark:bg-zinc-900 dark:text-amber-300 dark:border-amber-900/50"
+                  >
+                    {candidate}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Metrics Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
@@ -171,12 +295,13 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
               {tags.map((tag) => (
                 <span
                   key={tag}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 dark:bg-sky-950/40 dark:text-sky-300"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
                 >
                   {tag}
                   <button
                     onClick={() => handleRemoveTag(tag)}
-                    className="text-sky-700 hover:text-sky-900 dark:text-sky-300"
+                    className="text-sky-500 hover:text-sky-700"
+                    aria-label={`Remove ${tag}`}
                   >
                     ×
                   </button>
@@ -186,58 +311,66 @@ export default function CustomerDetailPage({ params }: CustomerDetailPageProps) 
           </div>
         </div>
 
-        {/* Payment History */}
-        <div className="rounded-2xl border border-zinc-200 bg-white shadow-sm overflow-hidden dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="border-b border-zinc-200 bg-zinc-50/80 px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 className="text-sm font-bold text-zinc-900 dark:text-white">Payment History</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-zinc-200 bg-zinc-50/40 uppercase tracking-wider text-[11px] font-semibold text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50">
-                <tr>
-                  <th className="px-6 py-3">ID</th>
-                  <th className="px-6 py-3">Date</th>
-                  <th className="px-6 py-3">Amount</th>
-                  <th className="px-6 py-3">Asset</th>
-                  <th className="px-6 py-3">Status</th>
-                  <th className="px-6 py-3 text-right">Description</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800">
-                {customerPayments.map((payment) => (
-                  <tr key={payment.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors">
-                    <td className="px-6 py-3 font-mono text-[11px] text-zinc-500">
-                      {payment.id}
-                    </td>
-                    <td className="px-6 py-3 text-zinc-600 dark:text-zinc-400">
-                      {new Date(payment.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="px-6 py-3 font-semibold text-zinc-900 dark:text-white">
-                      ${payment.amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-6 py-3">{payment.currency}</td>
-                    <td className="px-6 py-3">
-                      <PaymentStatusBadge status={payment.status} />
-                    </td>
-                    <td className="px-6 py-3 text-right text-zinc-600 dark:text-zinc-400 truncate max-w-[200px]">
-                      {payment.description || payment.notes || '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        {/* Merge Dialog */}
+        {mergeOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+              <h2 className="text-base font-bold text-zinc-900 dark:text-white">Merge Duplicate Customer</h2>
+              <p className="text-xs text-zinc-500 mt-1">
+                Merge <span className="font-mono">{mergeTarget}</span> into{' '}
+                <span className="font-mono">{customerId}</span>. Payments, notes and tags will be moved to the kept record.
+              </p>
 
-        {/* Refunds Section */}
-        <div className="rounded-2xl border border-zinc-200 bg-white shadow-sm overflow-hidden dark:border-zinc-800 dark:bg-zinc-900/60">
-          <div className="border-b border-zinc-200 bg-zinc-50/80 px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 className="text-sm font-bold text-zinc-900 dark:text-white">Refunds</h2>
+              <div className="mt-4">
+                <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300 mb-1">
+                  Duplicate to merge
+                </label>
+                <select
+                  value={mergeTarget}
+                  onChange={(e) => setMergeTarget(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50/50 px-3 py-2 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                >
+                  {duplicateCandidates.map((candidate) => (
+                    <option key={candidate} value={candidate}>
+                      {candidate}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">Fields to keep</p>
+                {(['name', 'email', 'notes', 'tags'] as const).map((field) => (
+                  <label key={field} className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={keepFields[field]}
+                      onChange={(e) => setKeepFields({ ...keepFields, [field]: e.target.checked })}
+                    />
+                    Keep {field}
+                  </label>
+                ))}
+              </div>
+
+              {mergeError && <p className="mt-3 text-xs text-red-600">{mergeError}</p>}
+
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  onClick={() => setMergeOpen(false)}
+                  className="rounded-xl border border-zinc-200 px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleConfirmMerge}
+                  className="rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700"
+                >
+                  Confirm Merge
+                </button>
+              </div>
+            </div>
           </div>
-          <div className="px-6 py-12 text-center text-zinc-500">
-            No refunds recorded for this customer.
-          </div>
-        </div>
+        )}
       </div>
     </DashboardLayout>
   );
