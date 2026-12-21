@@ -7,6 +7,20 @@ import { teamActions, useTeam } from "@/lib/team";
 import { useFormat } from "@/lib/i18n/use-format";
 
 const INVITABLE = ROLES.filter((r) => r !== "owner");
+const INVITE_TTL_DAYS = 7;
+
+function inviteExpiry(invitedAt?: string): string | undefined {
+  if (!invitedAt) return undefined;
+  const d = new Date(invitedAt);
+  if (Number.isNaN(d.getTime())) return undefined;
+  d.setDate(d.getDate() + INVITE_TTL_DAYS);
+  return d.toISOString();
+}
+
+function isExpired(invitedAt?: string): boolean {
+  const exp = inviteExpiry(invitedAt);
+  return !!exp && new Date(exp).getTime() < Date.now();
+}
 
 export default function TeamPage() {
   const f = useFormat();
@@ -50,37 +64,47 @@ export default function TeamPage() {
             <tr><th className="px-4 py-3">Member</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Last active</th><th className="px-4 py-3 text-right">Actions</th></tr>
           </thead>
           <tbody>
-            {members.map((m) => (
-              <tr key={m.id} className="border-b border-zinc-100 last:border-0">
-                <td className="px-4 py-3">
-                  <p className="font-medium text-zinc-900">{m.name || m.email}{m.id === currentUserId && <span className="ml-2 text-xs text-zinc-400">(you)</span>}</p>
-                  <p className="max-w-64 truncate text-xs text-zinc-500">{m.email ?? m.wallet}</p>
-                </td>
-                <td className="px-4 py-3">
-                  {canManage && m.role !== "owner" ? (
-                    <select aria-label={`Role for ${m.email ?? m.name}`} value={m.role} onChange={(e) => teamActions.changeRole(m.id, e.target.value as Role)} className="rounded-md border border-zinc-300 px-2 py-1">
-                      {INVITABLE.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
-                    </select>
-                  ) : ROLE_LABELS[m.role]}
-                </td>
-                <td className="px-4 py-3">
-                  <span className={m.status === "active" ? "rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700" : "rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-700"}>{m.status}</span>
-                </td>
-                <td className="px-4 py-3 text-zinc-500">{m.status === "invited" ? `Invited ${fmt(m.invitedAt)}` : fmt(m.lastActive)}</td>
-                <td className="space-x-2 whitespace-nowrap px-4 py-3 text-right">
-                  {m.status === "invited" && (
-                    <Can permission="team:manage" mode="disable">
-                      <button type="button" onClick={() => teamActions.resend(m.id)} className="text-[#20a7ee] disabled:opacity-40">Resend</button>
-                    </Can>
-                  )}
-                  {m.role !== "owner" && (
-                    <Can permission="team:manage" mode="disable">
-                      <button type="button" onClick={() => teamActions.remove(m.id)} className="text-red-600 disabled:opacity-40">{m.status === "invited" ? "Cancel" : "Remove"}</button>
-                    </Can>
-                  )}
-                </td>
-              </tr>
-            ))}
+            {members.map((m) => {
+              const expired = m.status === "invited" && isExpired(m.invitedAt);
+              return (
+                <tr key={m.id} className="border-b border-zinc-100 last:border-0">
+                  <td className="px-4 py-3">
+                    <p className="font-medium text-zinc-900">{m.name || m.email}{m.id === currentUserId && <span className="ml-2 text-xs text-zinc-400">(you)</span>}</p>
+                    <p className="max-w-64 truncate text-xs text-zinc-500">{m.email ?? m.wallet}</p>
+                  </td>
+                  <td className="px-4 py-3">
+                    {canManage && m.role !== "owner" ? (
+                      <select aria-label={`Role for ${m.email ?? m.name}`} value={m.role} onChange={(e) => teamActions.changeRole(m.id, e.target.value as Role)} className="rounded-md border border-zinc-300 px-2 py-1">
+                        {INVITABLE.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                      </select>
+                    ) : ROLE_LABELS[m.role]}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={m.status === "active" ? "rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700" : expired ? "rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700" : "rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-700"}>{expired ? "expired" : m.status}</span>
+                  </td>
+                  <td className="px-4 py-3 text-zinc-500">
+                    {m.status === "invited" ? (
+                      <>
+                        <span>Invited {fmt(m.invitedAt)}</span>
+                        <span className="block text-xs text-zinc-400">Expires {fmt(inviteExpiry(m.invitedAt))}</span>
+                      </>
+                    ) : fmt(m.lastActive)}
+                  </td>
+                  <td className="space-x-2 whitespace-nowrap px-4 py-3 text-right">
+                    {m.status === "invited" && (
+                      <Can permission="team:manage" mode="disable">
+                        <button type="button" onClick={() => teamActions.resend(m.id)} className="text-[#20a7ee] disabled:opacity-40">Resend</button>
+                      </Can>
+                    )}
+                    {m.role !== "owner" && (
+                      <Can permission="team:manage" mode="disable">
+                        <button type="button" onClick={() => teamActions.remove(m.id)} className="text-red-600 disabled:opacity-40">{m.status === "invited" ? "Revoke" : "Remove"}</button>
+                      </Can>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

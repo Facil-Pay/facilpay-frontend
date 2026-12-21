@@ -31,6 +31,14 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
     return <Shell><h1 className="text-xl font-semibold">Invitation not found</h1><p className="mt-2 text-sm text-zinc-500">This invite link is invalid, cancelled or already used.</p></Shell>;
   }
 
+  if (invite.status === "revoked") {
+    return <Shell><h1 className="text-xl font-semibold">Invitation revoked</h1><p className="mt-2 text-sm text-zinc-500">This invitation has been revoked by an admin and can no longer be accepted. Please ask your team admin for a new invite.</p></Shell>;
+  }
+
+  if (invite.status === "expired" || (invite.expiresAt && new Date(invite.expiresAt).getTime() < Date.now())) {
+    return <Shell><h1 className="text-xl font-semibold">Invitation expired</h1><p className="mt-2 text-sm text-zinc-500">This invite link has expired. Please ask your team admin to resend the invitation.</p></Shell>;
+  }
+
   return (
     <Shell>
       <h1 className="text-xl font-semibold text-zinc-900">Join the team</h1>
