@@ -403,3 +403,8 @@ Extended reference docs live in the `docs/` folder.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, development checks, branch and commit conventions, and code placement guidance. Use the issue templates in `.github/ISSUE_TEMPLATE/` when reporting bugs or proposing features, and the pull request template when opening a change.
 
 Community: https://t.me/+afM9uh7GGtVkYmZk
+
+## Handsoff notes
+
+<!-- handsoff-issue-206 -->
+- #206: Add Component Tests for Webhook Management UI
