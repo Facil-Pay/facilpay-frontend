@@ -58,6 +58,12 @@ function EventIcon({ type }: { type: TimelineEventType }) {
           <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.28 7.22a.75.75 0 00-1.06 1.06L8.94 10l-1.72 1.72a.75.75 0 101.06 1.06L10 11.06l1.72 1.72a.75.75 0 101.06-1.06L11.06 10l1.72-1.72a.75.75 0 00-1.06-1.06L10 8.94 8.28 7.22z" clipRule="evenodd" />
         </svg>
       );
+    case "note":
+      return (
+        <svg className={base} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path fillRule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm1 4a.75.75 0 000 1.5h10a.75.75 0 000-1.5H5zm0 3a.75.75 0 000 1.5h10a.75.75 0 000-1.5H5zm0 3a.75.75 0 000 1.5h6a.75.75 0 000-1.5H5z" clipRule="evenodd" />
+        </svg>
+      );
   }
 }
 
