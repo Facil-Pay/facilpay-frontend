@@ -10,6 +10,7 @@ This document explains how the app is structured so a new contributor can orient
 - [Provider tree](#provider-tree)
 - [Data flow](#data-flow)
 - [MSW mock mode](#msw-mock-mode)
+- [Security model](#security-model)
 - [Diagram](#diagram)
 
 ---
@@ -200,6 +201,16 @@ http.get(`${base}/your-endpoint`, async () => {
   return HttpResponse.json({ data: [] });
 }),
 ```
+
+---
+
+## Security model
+
+The frontend applies route-specific HTTP security headers through [`next.config.ts`](../next.config.ts). Dashboard routes cannot be framed, while `/checkout/*` and `/pay/*` allow controlled iframe embedding. The CSP allowlists resource origins and must be updated deliberately for new API, font, image or wallet providers.
+
+Sensitive actions use fresh 2FA step-up verification. The browser hook requests a short-lived token and attaches it to the sensitive API request; the backend remains the authority and must validate the action and token. New sensitive actions should use the shared [`useStepUp`](../components/security/use-step-up.tsx) hook and server-side enforcement.
+
+Browser storage is used for UI preferences and mock/demo state, not as an authorization boundary. `localStorage` values are editable and must be revalidated; private keys, wallet secrets and production credentials must not be stored there. See [the security guide](security.md) for CSP source updates, step-up requirements, storage rules and test/live mode behavior.
 
 ---
 
