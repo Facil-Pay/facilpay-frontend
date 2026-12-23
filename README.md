@@ -406,5 +406,5 @@ Community: https://t.me/+afM9uh7GGtVkYmZk
 
 ## Handsoff notes
 
-<!-- handsoff-issue-206 -->
-- #206: Add Component Tests for Webhook Management UI
+<!-- handsoff-issue-204 -->
+- #204: Add Unit Tests for Refund Approvals and Payout Schedules
