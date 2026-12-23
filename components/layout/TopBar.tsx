@@ -1,9 +1,10 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { ChevronRight, Menu, FlaskConical, Search, Zap } from "lucide-react";
+import { ChevronRight, Menu, FlaskConical, Search, Zap, Sparkles, X } from "lucide-react";
 import { useCommandPalette } from "@/components/command-palette/CommandPalette";
 import { LanguageSwitcher } from "@/components/i18n/LanguageSwitcher";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
@@ -11,11 +12,24 @@ import { cn } from "@/components/ui/utils";
 import { DASHBOARD_NAV_ITEMS } from "./nav-items";
 import { useNetworkMode } from "@/lib/network-mode-context";
 import { fetchHorizonStatus, type HorizonNetworkStatus } from "@/lib/stellar/horizon";
+import changelog from "@/lib/changelog.json";
+import { getLocalItem, setLocalItem } from "@/lib/local-store";
 
 type StellarNetwork = "mainnet" | "testnet" | "futurenet";
 
 const POLL_INTERVAL_MS = 30_000; // 30 seconds
 const STELLAR_STATUS_PAGE = "https://status.stellar.org";
+const CHANGELOG_READ_KEY = "whats-new:last-read";
+
+interface ChangelogEntry {
+  id: string;
+  date: string;
+  title: string;
+  description: string;
+  link?: string;
+}
+
+const CHANGELOG_ENTRIES = changelog as ChangelogEntry[];
 
 function getConfiguredNetwork(): StellarNetwork {
   const value = process.env.NEXT_PUBLIC_STELLAR_NETWORK;
@@ -139,7 +153,112 @@ export function HorizonStatusIndicator() {
   return indicator;
 }
 
+// ─── What's New Changelog Panel (#201) ────────────────────────────────────────
 
+export function WhatsNewButton() {
+  const [open, setOpen] = useState(false);
+  const [lastRead, setLastRead] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setLastRead(getLocalItem(CHANGELOG_READ_KEY));
+  }, []);
+
+  const latestId = CHANGELOG_ENTRIES[0]?.id ?? null;
+  const hasUnread = latestId !== null && lastRead !== latestId;
+
+  const close = useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }, []);
+
+  const openPanel = useCallback(() => {
+    setOpen(true);
+    if (latestId !== null) {
+      setLocalItem(CHANGELOG_READ_KEY, latestId);
+      setLastRead(latestId);
+    }
+  }, [latestId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    panelRef.current?.focus();
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open, close]);
+
+  return (
+    <div className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => (open ? close() : openPanel())}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={hasUnread ? "What's new (unread updates)" : "What's new"}
+        title="What's new"
+        className="relative inline-flex shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 p-1.5 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+      >
+        <Sparkles className="h-4 w-4" aria-hidden="true" />
+        {hasUnread && (
+          <span
+            className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-white"
+            aria-hidden="true"
+          />
+        )}
+      </button>
+
+      {open && (
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-label="What's new"
+          tabIndex={-1}
+          className="absolute right-0 z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 bg-white p-4 shadow-lg focus:outline-none"
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-zinc-900">What&apos;s new</h2>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close what's new panel"
+              className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <ul className="max-h-80 space-y-3 overflow-y-auto">
+            {CHANGELOG_ENTRIES.map((entry) => (
+              <li key={entry.id} className="border-b border-zinc-100 pb-3 last:border-b-0 last:pb-0">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                  {entry.date}
+                </p>
+                <p className="text-sm font-medium text-zinc-900">{entry.title}</p>
+                <p className="mt-0.5 text-xs text-zinc-600">{entry.description}</p>
+                {entry.link && (
+                  <Link
+                    href={entry.link}
+                    onClick={close}
+                    className="mt-1 inline-block text-xs font-medium text-sky-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                  >
+                    Learn more
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function humanize(segment: string, translate: (key: string) => string): string {
   const navMatch = DASHBOARD_NAV_ITEMS.find((item) => item.href === `/${segment}`);
@@ -226,54 +345,48 @@ function CommandPaletteTrigger() {
   );
 }
 
-export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
-  const crumbs = useBreadcrumbs();
-  const tNavigation = useTranslations("navigation");
-  const tShell = useTranslations("shell");
-  const title = crumbs.at(-1)?.label ?? tShell("dashboard");
+export function TopBar() {
+  const pathname = usePathname();
+  const t = useTranslations("shell");
+  const breadcrumbs = useBreadcrumbs();
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-3 border-b border-zinc-200 bg-white/95 px-4 backdrop-blur sm:px-6">
+    <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-zinc-200 bg-white/80 px-4 backdrop-blur">
       <button
         type="button"
-        onClick={onOpenMobileNav}
-        aria-label={tNavigation("open")}
-        aria-controls="dashboard-sidebar"
-        className="rounded-md p-2 text-zinc-600 hover:bg-zinc-100 md:hidden"
+        aria-label={t("openMenu")}
+        className="inline-flex items-center justify-center rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 lg:hidden"
       >
-        <Menu className="h-5 w-5" />
+        <Menu className="h-5 w-5" aria-hidden="true" />
       </button>
 
-      <div className="min-w-0 flex-1">
-        <nav aria-label={tNavigation("breadcrumb")} className="hidden sm:block">
-          <ol className="flex items-center gap-1 text-xs text-zinc-500">
-            {crumbs.map((crumb, index) => (
-              <li key={crumb.href} className="flex min-w-0 items-center gap-1">
-                {index > 0 && <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                {index === crumbs.length - 1 ? (
-                  <span aria-current="page" className="truncate">{crumb.label}</span>
-                ) : (
-                  <Link href={crumb.href} className="truncate hover:text-zinc-900">{crumb.label}</Link>
-                )}
-              </li>
-            ))}
-          </ol>
-        </nav>
-        <h1 className="truncate text-base font-semibold text-zinc-900">{title}</h1>
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm text-zinc-500">
+        {breadcrumbs.map((crumb, index) => (
+          <span key={crumb.href} className="flex min-w-0 items-center gap-1">
+            {index > 0 && <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />}
+            <Link
+              href={crumb.href}
+              aria-current={index === breadcrumbs.length - 1 ? "page" : undefined}
+              className={cn(
+                "truncate rounded px-1 py-0.5 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
+                index === breadcrumbs.length - 1 && "font-medium text-zinc-900",
+              )}
+            >
+              {crumb.label}
+            </Link>
+          </span>
+        ))}
+      </nav>
+
+      <div className="ml-auto flex items-center gap-2">
+        <HorizonStatusIndicator />
+        <NetworkBadge />
+        <NetworkModeToggle />
+        <CommandPaletteTrigger />
+        <WhatsNewButton />
+        <NotificationBell />
+        <LanguageSwitcher />
       </div>
-
-      <CommandPaletteTrigger />
-
-      <NetworkModeToggle />
-
-      <HorizonStatusIndicator />
-
-      <NetworkBadge />
-
-      <LanguageSwitcher variant="compact" id="topbar-language" className="hidden sm:inline-flex" />
-
-      <NotificationBell />
-
     </header>
   );
 }

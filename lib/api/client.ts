@@ -10,6 +10,7 @@
  *  - Throws ApiError (with status, code, message) on non-2xx responses
  *  - On 401, redirects to the configured logout URL to clear auth state
  *  - Supports GET, POST, PUT, PATCH, DELETE with optional typed body / query params
+ *  - Pins the account's API version via the X-API-Version header (Issue #202)
  *
  * Usage:
  *   import { apiClient } from "@/lib/api/client";
@@ -44,6 +45,32 @@ export class ApiError extends Error {
   get isForbidden()    { return this.status === 403; }
   get isValidation()   { return this.status === 422; }
   get isServerError()  { return this.status >= 500; }
+}
+
+// ─── API version pinning (Issue #202) ─────────────────────────────────────────
+
+/** Latest API version available to accounts. */
+export const LATEST_API_VERSION = "2024-06-01";
+
+/** Default version used when an account has not pinned one. */
+export const DEFAULT_API_VERSION = "2024-01-01";
+
+const API_VERSION_STORAGE_KEY = "fp_api_version";
+
+/**
+ * Returns the API version pinned for the current account, falling back to the
+ * default version when none has been selected in Developer Settings.
+ */
+export function getPinnedApiVersion(): string {
+  if (typeof window === "undefined") return DEFAULT_API_VERSION;
+  return localStorage.getItem(API_VERSION_STORAGE_KEY) ?? DEFAULT_API_VERSION;
+}
+
+/** Persist the API version the account should use for subsequent requests. */
+export function setPinnedApiVersion(version: string): void {
+  if (typeof window !== "undefined") {
+    localStorage.setItem(API_VERSION_STORAGE_KEY, version);
+  }
 }
 
 // ─── Token provider ───────────────────────────────────────────────────────────
@@ -121,6 +148,9 @@ function buildHeaders(extra?: Record<string, string>): HeadersInit {
     // Scopes every request to the merchant account selected in the account
     // switcher (Issue #133) rather than assuming a single-account user.
     "X-Merchant-Account-Id": getActiveMerchantId(),
+    // Pins the account's API version so integrators upgrade on their own
+    // schedule (Issue #202).
+    "X-API-Version": getPinnedApiVersion(),
     ...extra,
   };
 

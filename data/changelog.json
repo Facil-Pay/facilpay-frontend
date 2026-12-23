@@ -1,0 +1,23 @@
+[
+  {
+    "id": "2024-06-01-dashboard",
+    "date": "2024-06-01",
+    "title": "New Dashboard Overview",
+    "description": "Get a quick snapshot of your store's performance with the redesigned dashboard.",
+    "link": "https://docs.example.com/changelog/dashboard"
+  },
+  {
+    "id": "2024-05-15-bulk-actions",
+    "date": "2024-05-15",
+    "title": "Bulk Actions",
+    "description": "Select multiple items and apply actions at once to save time.",
+    "link": "https://docs.example.com/changelog/bulk-actions"
+  },
+  {
+    "id": "2024-05-01-dark-mode",
+    "date": "2024-05-01",
+    "title": "Dark Mode",
+    "description": "Easily switch between light and dark themes in your settings.",
+    "link": "https://docs.example.com/changelog/dark-mode"
+  }
+]
