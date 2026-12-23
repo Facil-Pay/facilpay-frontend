@@ -25,6 +25,7 @@ Merchant dashboard for FacilPay. Manage payments, view analytics, configure webh
 - [Running the App](#running-the-app)
 - [Deployment](#deployment)
 - [Documentation](#documentation)
+- [Troubleshooting](docs/troubleshooting.md)
 - [Contribution](#contribution)
 
 ---
@@ -395,6 +396,8 @@ Extended reference docs live in the `docs/` folder.
 | [docs/stellar.md](docs/stellar.md) | Stellar modules (`lib/stellar/`), SEP-7/10/24, federation, testnet/mainnet switching, getting a funded testnet account |
 | [docs/components.md](docs/components.md) | Every `components/ui/` export — props, variants, accessibility notes |
 | [docs/deployment.md](docs/deployment.md) | Vercel and Docker/self-hosted deployment, environment variables, security headers, mainnet checklist |
+| [docs/security.md](docs/security.md) | CSP and security headers, step-up 2FA, browser storage rules, network mode and responsible disclosure |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Environment, wallet, Stellar network, build, lint and Playwright troubleshooting plus FAQ |
 
 ---
 
