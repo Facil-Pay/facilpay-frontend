@@ -25,6 +25,7 @@ Merchant dashboard for FacilPay. Manage payments, view analytics, configure webh
 - [Running the App](#running-the-app)
 - [Deployment](#deployment)
 - [Documentation](#documentation)
+- [Troubleshooting](docs/troubleshooting.md)
 - [Contribution](#contribution)
 
 ---
@@ -395,6 +396,8 @@ Extended reference docs live in the `docs/` folder.
 | [docs/stellar.md](docs/stellar.md) | Stellar modules (`lib/stellar/`), SEP-7/10/24, federation, testnet/mainnet switching, getting a funded testnet account |
 | [docs/components.md](docs/components.md) | Every `components/ui/` export — props, variants, accessibility notes |
 | [docs/deployment.md](docs/deployment.md) | Vercel and Docker/self-hosted deployment, environment variables, security headers, mainnet checklist |
+| [docs/security.md](docs/security.md) | CSP and security headers, step-up 2FA, browser storage rules, network mode and responsible disclosure |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Environment, wallet, Stellar network, build, lint and Playwright troubleshooting plus FAQ |
 
 ---
 
@@ -403,3 +406,8 @@ Extended reference docs live in the `docs/` folder.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, development checks, branch and commit conventions, and code placement guidance. Use the issue templates in `.github/ISSUE_TEMPLATE/` when reporting bugs or proposing features, and the pull request template when opening a change.
 
 Community: https://t.me/+afM9uh7GGtVkYmZk
+
+## Handsoff notes
+
+<!-- handsoff-issue-204 -->
+- #204: Add Unit Tests for Refund Approvals and Payout Schedules

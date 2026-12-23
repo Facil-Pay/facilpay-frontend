@@ -1,138 +1,239 @@
-'use client';
+"use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
-import { MerchantUser } from '@/types/onboarding';
-import { logout as logoutAndRedirect } from '@/lib/api/client';
 import {
-  getMerchantUser,
-  saveMerchantUser,
-  getOnboardingState,
-  resetOnboardingProgress,
-  INITIAL_USER,
-} from '@/lib/storage';
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-interface AuthContextType {
-  user: MerchantUser | null;
-  isLoading: boolean;
-  login: (options?: { isNewMerchant?: boolean; email?: string; name?: string }) => void;
+export type InactivityTimeout = "15m" | "30m" | "1h" | "4h" | "never";
+
+export const INACTIVITY_TIMEOUT_MS: Record<InactivityTimeout, number | null> = {
+  "15m": 15 * 60 * 1000,
+  "30m": 30 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+  "4h": 4 * 60 * 60 * 1000,
+  never: null,
+};
+
+const TIMEOUT_STORAGE_KEY = "dashboard.inactivityTimeout";
+const ACTIVITY_CHANNEL = "dashboard.activity";
+const LOCK_CHANNEL = "dashboard.lock";
+const WARNING_LEAD_MS = 60 * 1000;
+
+interface AuthContextValue {
+  isAuthenticated: boolean;
+  isLocked: boolean;
+  showLockWarning: boolean;
+  inactivityTimeout: InactivityTimeout;
+  setInactivityTimeout: (timeout: InactivityTimeout) => void;
+  extendSession: () => void;
+  lockNow: () => void;
+  unlock: () => void;
+  login: () => void;
   logout: () => void;
-  updateUser: (updated: Partial<MerchantUser>) => void;
-  completeProfile: () => void;
-  resetAll: () => void;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-/**
- * Clears local auth state after the server has ended this session (e.g. the
- * merchant revoked it from Security settings), then sends them to sign in.
- * Usable outside AuthProvider.
- */
-export function endLocalSession() {
-  saveMerchantUser({ ...getMerchantUser(), isLoggedIn: false });
-  logoutAndRedirect();
+function readStoredTimeout(): InactivityTimeout {
+  if (typeof window === "undefined") return "30m";
+  const stored = window.localStorage.getItem(TIMEOUT_STORAGE_KEY);
+  if (stored === "15m" || stored === "30m" || stored === "1h" || stored === "4h" || stored === "never") {
+    return stored;
+  }
+  return "30m";
 }
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<MerchantUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const router = useRouter();
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [showLockWarning, setShowLockWarning] = useState(false);
+  const [inactivityTimeout, setInactivityTimeoutState] = useState<InactivityTimeout>("30m");
+
+  const lastActivityRef = useRef<number>(Date.now());
+  const warningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activityChannelRef = useRef<BroadcastChannel | null>(null);
+  const lockChannelRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
-    // Hydrate user from localStorage
-    const savedUser = getMerchantUser();
-    const onboarding = getOnboardingState();
-    
-    // Sync profile completion with onboarding state
-    const profileCompleted = savedUser.isProfileCompleted || onboarding.isCompleted;
-    const finalUser: MerchantUser = {
-      ...savedUser,
-      isProfileCompleted: profileCompleted,
-      name: onboarding.business.name || savedUser.name,
-    };
-    
-    setUser(finalUser);
-    setIsLoading(false);
+    setInactivityTimeoutState(readStoredTimeout());
   }, []);
 
-  const login = useCallback(
-    (options?: { isNewMerchant?: boolean; email?: string; name?: string }) => {
-      const isNew = options?.isNewMerchant ?? true;
-      const newUser: MerchantUser = {
-        id: `usr_${Date.now()}`,
-        email: options?.email || (isNew ? 'newmerchant@example.com' : 'merchant@acme.com'),
-        name: options?.name || (isNew ? 'New Merchant' : 'Acme Store'),
-        isLoggedIn: true,
-        isProfileCompleted: !isNew,
+  const clearTimers = () => {
+    if (warningTimerRef.current) clearTimeout(warningTimerRef.current);
+    if (lockTimerRef.current) clearTimeout(lockTimerRef.current);
+    warningTimerRef.current = null;
+    lockTimerRef.current = null;
+  };
+
+  const broadcastLock = () => {
+    lockChannelRef.current?.postMessage({ type: "lock" });
+  };
+
+  const lockNow = () => {
+    clearTimers();
+    setShowLockWarning(false);
+    setIsLocked(true);
+    broadcastLock();
+  };
+
+  const scheduleTimers = () => {
+    clearTimers();
+    const timeoutMs = INACTIVITY_TIMEOUT_MS[inactivityTimeout];
+    if (!isAuthenticated || isLocked || timeoutMs === null) return;
+
+    const elapsed = Date.now() - lastActivityRef.current;
+    const remaining = Math.max(0, timeoutMs - elapsed);
+    const warningDelay = Math.max(0, remaining - WARNING_LEAD_MS);
+
+    warningTimerRef.current = setTimeout(() => {
+      setShowLockWarning(true);
+    }, warningDelay);
+
+    lockTimerRef.current = setTimeout(() => {
+      lockNow();
+    }, remaining);
+  };
+
+  const recordActivity = (broadcast = true) => {
+    lastActivityRef.current = Date.now();
+    setShowLockWarning(false);
+    if (broadcast) {
+      activityChannelRef.current?.postMessage({ type: "activity", at: Date.now() });
+    }
+    scheduleTimers();
+  };
+
+  const extendSession = () => {
+    recordActivity(true);
+  };
+
+  const setInactivityTimeout = (timeout: InactivityTimeout) => {
+    setInactivityTimeoutState(timeout);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TIMEOUT_STORAGE_KEY, timeout);
+    }
+    recordActivity(true);
+  };
+
+  const unlock = () => {
+    setIsLocked(false);
+    recordActivity(true);
+  };
+
+  const login = () => {
+    setIsAuthenticated(true);
+    setIsLocked(false);
+    recordActivity(true);
+  };
+
+  const logout = () => {
+    clearTimers();
+    setIsAuthenticated(false);
+    setIsLocked(false);
+    setShowLockWarning(false);
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    if (typeof BroadcastChannel !== "undefined") {
+      activityChannelRef.current = new BroadcastChannel(ACTIVITY_CHANNEL);
+      lockChannelRef.current = new BroadcastChannel(LOCK_CHANNEL);
+
+      activityChannelRef.current.onmessage = () => {
+        lastActivityRef.current = Date.now();
+        setShowLockWarning(false);
+        scheduleTimers();
       };
 
-      setUser(newUser);
-      saveMerchantUser(newUser);
+      lockChannelRef.current.onmessage = () => {
+        clearTimers();
+        setShowLockWarning(false);
+        setIsLocked(true);
+      };
+    }
 
-      if (!newUser.isProfileCompleted) {
-        // Trigger requirement: "After first login, merchants without a completed profile are sent to /onboarding"
-        router.push('/onboarding');
-      } else {
-        router.push('/overview');
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === TIMEOUT_STORAGE_KEY) {
+        setInactivityTimeoutState(readStoredTimeout());
       }
-    },
-    [router]
-  );
+    };
 
-  const logout = useCallback(() => {
-    if (!user) return;
-    const loggedOutUser: MerchantUser = { ...user, isLoggedIn: false };
-    setUser(loggedOutUser);
-    saveMerchantUser(loggedOutUser);
-    router.push('/login');
-  }, [user, router]);
+    window.addEventListener("storage", handleStorage);
 
-  const updateUser = useCallback((updated: Partial<MerchantUser>) => {
-    setUser((prev) => {
-      if (!prev) return null;
-      const nextUser = { ...prev, ...updated };
-      saveMerchantUser(nextUser);
-      return nextUser;
-    });
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      activityChannelRef.current?.close();
+      lockChannelRef.current?.close();
+      activityChannelRef.current = null;
+      lockChannelRef.current = null;
+    };
   }, []);
 
-  const completeProfile = useCallback(() => {
-    setUser((prev) => {
-      if (!prev) return null;
-      const nextUser = { ...prev, isProfileCompleted: true };
-      saveMerchantUser(nextUser);
-      return nextUser;
-    });
-  }, []);
+  useEffect(() => {
+    if (!isAuthenticated || isLocked) return;
 
-  const resetAll = useCallback(() => {
-    resetOnboardingProgress();
-    setUser(INITIAL_USER);
-    router.push('/login');
-  }, [router]);
+    const events: Array<keyof WindowEventMap> = [
+      "mousemove",
+      "mousedown",
+      "keydown",
+      "touchstart",
+      "scroll",
+      "focus",
+    ];
 
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isLoading,
-        login,
-        logout,
-        updateUser,
-        completeProfile,
-        resetAll,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+    let throttle: ReturnType<typeof setTimeout> | null = null;
+    const onActivity = () => {
+      if (throttle) return;
+      throttle = setTimeout(() => {
+        throttle = null;
+        recordActivity(true);
+      }, 1000);
+    };
+
+    events.forEach((event) => window.addEventListener(event, onActivity, { passive: true }));
+
+    return () => {
+      events.forEach((event) => window.removeEventListener(event, onActivity));
+      if (throttle) clearTimeout(throttle);
+    };
+  }, [isAuthenticated, isLocked, inactivityTimeout]);
+
+  useEffect(() => {
+    scheduleTimers();
+    return clearTimers;
+  }, [isAuthenticated, isLocked, inactivityTimeout]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      isAuthenticated,
+      isLocked,
+      showLockWarning,
+      inactivityTimeout,
+      setInactivityTimeout,
+      extendSession,
+      lockNow,
+      unlock,
+      login,
+      logout,
+    }),
+    [isAuthenticated, isLocked, showLockWarning, inactivityTimeout]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+    throw new Error("useAuth must be used within an AuthProvider");
   }
   return context;
 }

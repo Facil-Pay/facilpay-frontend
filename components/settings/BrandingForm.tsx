@@ -16,6 +16,18 @@ import { Field, FormActions, SettingsError, SettingsLoading, SettingsSection, fi
 import { LogoUploader } from "./LogoUploader";
 import { useUnsavedChangesWarning } from "./use-unsaved-changes-warning";
 
+const HOSTNAME_PATTERN = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/i;
+
+type DomainStatus = "pending" | "verified" | "failed";
+
+function normalizeDomain(value: string): string {
+  return value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/\.$/, "");
+}
+
+function isValidDomain(value: string): boolean {
+  return HOSTNAME_PATTERN.test(value);
+}
+
 export function BrandingSettings() {
   const { data, isLoading, isError, error, refetch } = useBranding();
   if (isLoading) return <SettingsLoading />;
@@ -60,6 +72,10 @@ function BrandingForm({ branding }: { branding: Branding }) {
   const sendTestReceipt = useSendTestReceipt();
   const { data: profile } = useBusinessProfile();
   const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false);
+  const [customDomain, setCustomDomain] = useState("");
+  const [domainError, setDomainError] = useState<string | null>(null);
+  const [domainStatus, setDomainStatus] = useState<DomainStatus | null>(null);
+  const [isCheckingDomain, setIsCheckingDomain] = useState(false);
   const {
     control,
     register,
@@ -79,6 +95,56 @@ function BrandingForm({ branding }: { branding: Branding }) {
   const logo = watch("logo");
   const receiptFooterText = watch("receiptFooterText");
   const receiptSupportContact = watch("receiptSupportContact");
+
+  const verifiedDomain = domainStatus === "verified" && customDomain ? customDomain : null;
+  const checkoutBaseUrl = verifiedDomain ? `https://${verifiedDomain}` : "https://checkout.handsoff.app";
+  const embedSnippet = `<script src="${checkoutBaseUrl}/embed.js" data-merchant="${profile?.businessName ?? "your-business"}"></script>`;
+
+  function handleDomainChange(value: string) {
+    setCustomDomain(value);
+    setDomainStatus(null);
+    if (!value.trim()) {
+      setDomainError(null);
+      return;
+    }
+    const normalized = normalizeDomain(value);
+    setDomainError(isValidDomain(normalized) ? null : "Enter a valid hostname, e.g. pay.mystore.com");
+  }
+
+  async function handleCheckDomain() {
+    const normalized = normalizeDomain(customDomain);
+    if (!normalized) {
+      setDomainError("Enter a custom domain first");
+      setDomainStatus(null);
+      return;
+    }
+    if (!isValidDomain(normalized)) {
+      setDomainError("Enter a valid hostname, e.g. pay.mystore.com");
+      setDomainStatus(null);
+      return;
+    }
+    setDomainError(null);
+    setCustomDomain(normalized);
+    setIsCheckingDomain(true);
+    try {
+      // Verification is performed by the DNS check endpoint; until it responds
+      // successfully the domain stays pending.
+      const response = await fetch(`/api/checkout-domain/verify?domain=${encodeURIComponent(normalized)}`);
+      if (!response.ok) throw new Error("Verification failed");
+      const result = (await response.json()) as { verified?: boolean };
+      setDomainStatus(result.verified ? "verified" : "pending");
+    } catch {
+      setDomainStatus("failed");
+    } finally {
+      setIsCheckingDomain(false);
+    }
+  }
+
+  function handleRemoveDomain() {
+    setCustomDomain("");
+    setDomainError(null);
+    setDomainStatus(null);
+  }
 
   const onSubmit = handleSubmit(async (values) => {
     try {
@@ -164,6 +230,86 @@ function BrandingForm({ branding }: { branding: Branding }) {
       </SettingsSection>
 
       <SettingsSection
+        title="Custom checkout domain"
+        description="Serve hosted checkout on your own domain to build customer trust."
+      >
+        <div className="space-y-4">
+          <Field
+            id="customDomain"
+            label="Custom domain"
+            error={domainError ?? undefined}
+            hint="Enter a hostname such as pay.mystore.com. Leave empty to use the default Handsoff links."
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                id="customDomain"
+                spellCheck={false}
+                className={`${fieldInputClass} max-w-sm font-mono`}
+                placeholder="pay.mystore.com"
+                value={customDomain}
+                aria-invalid={domainError ? true : undefined}
+                onChange={(event) => handleDomainChange(event.target.value)}
+              />
+              <button
+                type="button"
+                onClick={() => void handleCheckDomain()}
+                disabled={isCheckingDomain}
+                className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
+              >
+                {isCheckingDomain ? "Checking…" : "Check again"}
+              </button>
+              {customDomain && (
+                <button
+                  type="button"
+                  onClick={handleRemoveDomain}
+                  className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  Remove domain
+                </button>
+              )}
+            </div>
+          </Field>
+
+          {domainStatus && (
+            <p
+              className={
+                domainStatus === "verified"
+                  ? "text-sm font-medium text-emerald-600"
+                  : domainStatus === "failed"
+                    ? "text-sm font-medium text-red-600"
+                    : "text-sm font-medium text-amber-600"
+              }
+            >
+              {domainStatus === "verified"
+                ? "Verified — your custom domain is live."
+                : domainStatus === "failed"
+                  ? "Verification failed. Check your DNS records and try again."
+                  : "Pending — DNS changes can take up to 48 hours to propagate."}
+            </p>
+          )}
+
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm text-zinc-700">
+            <p className="mb-2 font-medium text-zinc-800">DNS setup instructions</p>
+            <p className="mb-2">Add the following CNAME record at your DNS provider:</p>
+            <div className="overflow-x-auto rounded-md bg-white p-3 font-mono text-xs text-zinc-800">
+              <div>Type: CNAME</div>
+              <div>Name: {customDomain ? normalizeDomain(customDomain) : "pay"}</div>
+              <div>Value: checkout.handsoff.app</div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-zinc-200 p-4 text-sm text-zinc-700">
+            <p className="mb-2 font-medium text-zinc-800">Generated links, QR codes and embed snippets</p>
+            <p className="mb-2 break-all font-mono text-xs text-zinc-800">{checkoutBaseUrl}/pay/your-link</p>
+            <p className="mb-2 break-all font-mono text-xs text-zinc-800">{embedSnippet}</p>
+            {!verifiedDomain && (
+              <p className="text-xs text-zinc-500">Using default Handsoff links until your custom domain is verified.</p>
+            )}
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
         title="Customer receipt emails"
         description="Shown on the receipts customers get after paying — logo and colour above are reused automatically."
       >
@@ -194,24 +340,21 @@ function BrandingForm({ branding }: { branding: Branding }) {
               type="button"
               onClick={() => void handleSendTestReceipt()}
               disabled={sendTestReceipt.isPending}
-              className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+              className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
             >
-              {sendTestReceipt.isPending ? "Sending…" : `Send test receipt to ${currentUserEmail}`}
+              {sendTestReceipt.isPending ? "Sending…" : "Send test receipt"}
             </button>
           </div>
         </div>
       </SettingsSection>
 
       <ReceiptPreviewModal
-        payment={previewPayment}
-        isOpen={isReceiptPreviewOpen}
+        open={isReceiptPreviewOpen}
         onClose={() => setIsReceiptPreviewOpen(false)}
-        branding={{
-          logoUrl: logo,
-          accentColor: brandColor,
-          footerText: receiptFooterText,
-          supportContact: receiptSupportContact,
-        }}
+        payment={previewPayment}
+        accentColor={brandColor}
+        footerText={receiptFooterText}
+        supportContact={receiptSupportContact}
       />
     </form>
   );
