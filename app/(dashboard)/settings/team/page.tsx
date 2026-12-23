@@ -20,6 +20,20 @@ import { teamActions, useTeam } from "@/lib/team";
 import { useFormat } from "@/lib/i18n/use-format";
 
 const INVITABLE = ROLES.filter((r) => r !== "owner");
+const INVITE_TTL_DAYS = 7;
+
+function inviteExpiry(invitedAt?: string): string | undefined {
+  if (!invitedAt) return undefined;
+  const d = new Date(invitedAt);
+  if (Number.isNaN(d.getTime())) return undefined;
+  d.setDate(d.getDate() + INVITE_TTL_DAYS);
+  return d.toISOString();
+}
+
+function isExpired(invitedAt?: string): boolean {
+  const exp = inviteExpiry(invitedAt);
+  return !!exp && new Date(exp).getTime() < Date.now();
+}
 
 export default function TeamPage() {
   const f = useFormat();

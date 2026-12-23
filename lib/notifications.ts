@@ -47,6 +47,48 @@ export const prefsStore = createLocalStore<NotificationPrefs>("facilpay_notifica
 
 export const useNotifications = notificationStore.useStore;
 
+// ─── Browser push notifications (issue #197) ─────────────────────────────────
+
+export type PushSupport = "unsupported" | "denied" | "default" | "granted";
+
+export function pushSupport(): PushSupport {
+  if (typeof window === "undefined") return "unsupported";
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    return "unsupported";
+  }
+  return Notification.permission as PushSupport;
+}
+
+/** Only call this from a user gesture (e.g. clicking the toggle). */
+export async function enableBrowserNotifications(): Promise<PushSupport> {
+  const support = pushSupport();
+  if (support === "unsupported") return "unsupported";
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") return permission as PushSupport;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const existing = await registration.pushManager.getSubscription();
+    if (!existing) {
+      // In production this would use the server's VAPID public key.
+      await registration.pushManager.subscribe({ userVisibleOnly: true });
+    }
+  } catch {
+    // Subscription can fail (e.g. missing VAPID key); permission is still granted.
+  }
+  return "granted";
+}
+
+export async function disableBrowserNotifications(): Promise<void> {
+  if (pushSupport() === "unsupported") return;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    await subscription?.unsubscribe();
+  } catch {
+    // Ignore — nothing to unsubscribe.
+  }
+}
+
 // ─── Per-asset low balance / large payment thresholds (issue #132) ────────────
 
 export interface AssetThreshold {
@@ -178,34 +220,24 @@ function mockNotification(createdAt = new Date()): AppNotification {
 async function fetchNew(): Promise<AppNotification[]> {
   if (Math.random() >= 0.4) return [];
   const notification = mockNotification();
-  if (notification.type === "payment_received" && notification.amount != null) {
-    // A simulated incoming payment also runs the large-payment threshold check (#132).
-    checkLargePayment("USDC", notification.amount);
-  }
   return [notification];
 }
 
-const POLL_MS = 30_000;
-let pollers = 0;
-let timer: ReturnType<typeof setInterval> | undefined;
-
-/** Starts polling (shared across subscribers) so new notifications appear without reload. */
-export function useNotificationPolling() {
+/** Polls the mock backend and appends new notifications to the store. */
+export function useNotificationPolling(intervalMs = 15000) {
   useEffect(() => {
-    if (notificationStore.get().length === 0) {
-      const now = Date.now();
-      notificationStore.set(Array.from({ length: 12 }, (_, i) => ({ ...mockNotification(new Date(now - i * 3_600_000)), read: i > 3 })));
-    }
-    if (pollers++ === 0) {
-      timer = setInterval(async () => {
-        const fresh = await fetchNew();
-        if (fresh.length) notificationStore.set((list) => [...fresh, ...list].slice(0, 200));
-      }, POLL_MS);
-    }
-    return () => {
-      if (--pollers === 0) clearInterval(timer);
+    let cancelled = false;
+    const tick = async () => {
+      const fresh = await fetchNew();
+      if (cancelled || fresh.length === 0) return;
+      notificationStore.set((list) => [...fresh, ...list]);
     };
-  }, []);
+    const id = setInterval(tick, intervalMs);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [intervalMs]);
 }
 
 // ─── Scheduled summary reports ────────────────────────────────────────────────

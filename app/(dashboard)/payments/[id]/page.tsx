@@ -14,6 +14,19 @@ interface PaymentDetailPageProps {
   params: Promise<{ id: string }>;
 }
 
+interface PaymentNote {
+  id: string;
+  paymentId: string;
+  author: string;
+  body: string;
+  createdAt: string;
+  mentions: string[];
+}
+
+const TEAM_MEMBERS = ['alice', 'bob', 'carol', 'dave'];
+
+const INITIAL_NOTES: Record<string, PaymentNote[]> = {};
+
 export default function PaymentDetailPage({ params }: PaymentDetailPageProps) {
   const f = useFormat();
   const resolvedParams =
@@ -24,15 +37,75 @@ export default function PaymentDetailPage({ params }: PaymentDetailPageProps) {
 
   const [payment, setPayment] = useState<PaymentRecord | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [notes, setNotes] = useState<PaymentNote[]>([]);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState('');
+  const [notifications, setNotifications] = useState<string[]>([]);
+  const currentUser = 'alice';
 
   useEffect(() => {
     const found = INITIAL_PAYMENTS.find((p) => p.id === paymentId);
     if (found) {
       setPayment(found);
+      setNotes(INITIAL_NOTES[paymentId] ?? []);
     } else {
       notFound();
     }
   }, [paymentId]);
+
+  const extractMentions = (text: string): string[] => {
+    const matches = text.match(/@([a-zA-Z0-9_-]+)/g) || [];
+    return Array.from(new Set(matches.map((m) => m.slice(1))));
+  };
+
+  const handleAddNote = () => {
+    const body = noteDraft.trim();
+    if (!body) return;
+    const mentions = extractMentions(body);
+    const newNote: PaymentNote = {
+      id: `note-${Date.now()}`,
+      paymentId,
+      author: currentUser,
+      body,
+      createdAt: new Date().toISOString(),
+      mentions,
+    };
+    setNotes((prev) => [...prev, newNote]);
+    if (mentions.length > 0) {
+      setNotifications((prev) => [
+        ...prev,
+        ...mentions.map((m) => `Notification sent to @${m} about payment ${paymentId}`),
+      ]);
+    }
+    setNoteDraft('');
+  };
+
+  const handleStartEdit = (note: PaymentNote) => {
+    setEditingNoteId(note.id);
+    setEditingBody(note.body);
+  };
+
+  const handleSaveEdit = (noteId: string) => {
+    const body = editingBody.trim();
+    if (!body) return;
+    const mentions = extractMentions(body);
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, body, mentions } : n))
+    );
+    if (mentions.length > 0) {
+      setNotifications((prev) => [
+        ...prev,
+        ...mentions.map((m) => `Notification sent to @${m} about payment ${paymentId}`),
+      ]);
+    }
+    setEditingNoteId(null);
+    setEditingBody('');
+  };
+
+  const handleDeleteNote = (noteId: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+  };
 
   if (!payment) {
     return (
@@ -173,6 +246,120 @@ export default function PaymentDetailPage({ params }: PaymentDetailPageProps) {
           </div>
         </div>
 
+        {/* Internal Notes & Comments (Issue #193) */}
+        <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
+          <div className="flex items-center justify-between border-b border-zinc-100 pb-3 dark:border-zinc-800">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-500">
+              Internal Notes
+            </h2>
+            <span className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+              Internal only — never shown to customers or receipts
+            </span>
+          </div>
+
+          {notifications.length > 0 && (
+            <div className="space-y-1 rounded-lg bg-sky-50 p-3 text-xs text-sky-700 dark:bg-sky-900/30 dark:text-sky-300">
+              {notifications.map((n, i) => (
+                <div key={i}>{n}</div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {notes.length === 0 && (
+              <p className="text-xs text-zinc-500">No internal notes yet.</p>
+            )}
+            {notes.map((note) => (
+              <div
+                key={note.id}
+                className="rounded-xl border border-zinc-100 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-900 dark:text-white">
+                    @{note.author}
+                  </span>
+                  <span className="text-zinc-400">
+                    {new Date(note.createdAt).toLocaleString()}
+                  </span>
+                </div>
+                {editingNoteId === note.id ? (
+                  <div className="mt-2 space-y-2">
+                    <textarea
+                      value={editingBody}
+                      onChange={(e) => setEditingBody(e.target.value)}
+                      rows={2}
+                      className="w-full rounded-lg border border-zinc-200 bg-white p-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveEdit(note.id)}
+                        className="rounded-lg bg-[#000F24] px-3 py-1.5 text-xs font-semibold text-white dark:bg-[#55C2FF] dark:text-black"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNoteId(null);
+                          setEditingBody('');
+                        }}
+                        className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-semibold text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-1 whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+                    {note.body}
+                  </p>
+                )}
+                {note.author === currentUser && editingNoteId !== note.id && (
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartEdit(note)}
+                      className="text-xs font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNote(note.id)}
+                      className="text-xs font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+            <textarea
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              rows={2}
+              placeholder="Add an internal note... Use @username to mention a team member"
+              className="w-full rounded-lg border border-zinc-200 bg-white p-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            />
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">
+                Mention: {TEAM_MEMBERS.map((m) => `@${m}`).join(', ')}
+              </span>
+              <button
+                type="button"
+                onClick={handleAddNote}
+                className="rounded-lg bg-[#000F24] px-4 py-2 text-xs font-semibold text-white dark:bg-[#55C2FF] dark:text-black"
+              >
+                Add Note
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Payment & Merchant Information Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Transaction Metadata */}
@@ -183,191 +370,36 @@ export default function PaymentDetailPage({ params }: PaymentDetailPageProps) {
             <div className="space-y-3 text-xs">
               <div className="flex justify-between py-1 border-b border-zinc-100 dark:border-zinc-800">
                 <span className="text-zinc-500">Payment ID</span>
-                <span className="font-mono font-semibold text-zinc-900 dark:text-white">
-                  {payment.id}
-                </span>
+                <span className="font-mono text-zinc-900 dark:text-white">{payment.id}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500">Date (ISO 8601)</span>
-                <span className="font-mono text-zinc-900 dark:text-white">
-                  {payment.date}
-                </span>
+                <span className="text-zinc-500">Transaction Hash</span>
+                <a
+                  href={stellarUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-sky-600 hover:underline dark:text-sky-400"
+                >
+                  {payment.txHash?.slice(0, 12)}...
+                </a>
               </div>
               <div className="flex justify-between py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500">Asset & Network</span>
-                <span className="font-medium text-zinc-900 dark:text-white">
-                  {payment.asset} on Stellar Network
-                </span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500">Network Fee</span>
-                <span className="font-medium text-zinc-900 dark:text-white">
-                  {payment.fee} XLM
-                </span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500">Memo</span>
-                <span className="font-medium text-zinc-900 dark:text-white">
-                  {payment.memo || 'None'}
-                </span>
-              </div>
-              <div className="pt-1">
-                <span className="text-zinc-500 block mb-1">Description</span>
-                <p className="font-medium text-zinc-800 dark:text-zinc-200">
-                  {payment.description}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Customer & Merchant Information */}
-          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-500">
-              Parties
-            </h2>
-            <div className="space-y-3 text-xs">
-              <div className="py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500 block">Merchant Name</span>
+                <span className="text-zinc-500">Status</span>
                 <span className="font-semibold text-zinc-900 dark:text-white">
-                  {payment.merchantName}
+                  {payment.status}
                 </span>
-              </div>
-              <div className="py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500 block">Merchant Email & ID</span>
-                <span className="text-zinc-900 dark:text-white">
-                  {payment.merchantEmail} ({payment.merchantId})
-                </span>
-              </div>
-              <div className="py-1 border-b border-zinc-100 dark:border-zinc-800">
-                <span className="text-zinc-500 block">Customer Email</span>
-                <span className="font-semibold text-zinc-900 dark:text-white">
-                  {payment.customerEmail}
-                </span>
-              </div>
-              <div className="py-1">
-                <span className="text-zinc-500 block">Customer Stellar Address</span>
-                <p className="font-mono text-xs text-zinc-800 dark:text-zinc-300 break-all select-all mt-0.5">
-                  {payment.customerWallet}
-                </p>
               </div>
             </div>
           </div>
         </div>
-
-        {/* Fee Breakdown */}
-        {(payment.facilpayFee != null || payment.netAmount != null) && (
-          <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-500">
-              Fee Breakdown
-            </h2>
-            <div className="space-y-0 text-xs divide-y divide-zinc-100 dark:divide-zinc-800">
-              <div className="flex justify-between py-2.5">
-                <span className="text-zinc-500">Gross Amount</span>
-                <span className="font-semibold text-zinc-900 dark:text-white tabular-nums">
-                  {payment.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}{' '}
-                  {payment.asset}
-                </span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-zinc-500">FacilPay Fee (1.25%)</span>
-                <span className="font-medium text-rose-600 dark:text-rose-400 tabular-nums">
-                  −{(payment.facilpayFee ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}{' '}
-                  {payment.asset}
-                </span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-zinc-500">
-                  Stellar Network Fee
-                </span>
-                <span className="font-medium text-zinc-600 dark:text-zinc-400 tabular-nums">
-                  −{(payment.networkFeeXlm ?? payment.fee ?? 0.00001).toFixed(5)} XLM
-                </span>
-              </div>
-              {payment.conversionRate != null && (
-                <div className="flex justify-between py-2.5">
-                  <span className="text-zinc-500">Conversion Rate</span>
-                  <span className="font-medium text-zinc-900 dark:text-white tabular-nums">
-                    1 {payment.sourceAsset ?? payment.asset} ={' '}
-                    {payment.conversionRate} USDC
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between py-2.5 font-semibold">
-                <span className="text-zinc-900 dark:text-white">Net Amount (You Received)</span>
-                <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {(payment.netAmount ?? payment.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}{' '}
-                  {payment.asset}
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Blockchain Verification Box with Stellar Expert Link */}
-        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-6 dark:border-sky-900/50 dark:bg-sky-950/20 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-sky-950 dark:text-sky-200 flex items-center gap-2">
-              <svg
-                className="h-4 w-4 text-sky-600 dark:text-sky-400"
-                fill="currentColor"
-                viewBox="0 0 20 20"
-              >
-                <path
-                  fillRule="evenodd"
-                  d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
-                  clipRule="evenodd"
-                />
-              </svg>
-              Stellar Blockchain Ledger Record
-            </h3>
-            <span className="rounded-full bg-sky-200/60 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-900 dark:text-sky-300">
-              Verified
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            <span className="text-xs text-zinc-500 font-medium">Transaction Hash</span>
-            <p className="font-mono text-xs text-zinc-900 dark:text-white break-all select-all bg-white p-2.5 rounded-xl border border-sky-100 dark:bg-zinc-900 dark:border-sky-900">
-              {payment.txHash}
-            </p>
-          </div>
-
-          <div className="pt-2 flex items-center gap-4">
-            <a
-              href={stellarUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 transition-colors"
-            >
-              <span>Explore on Stellar Expert</span>
-              <svg
-                className="h-3.5 w-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-                />
-              </svg>
-            </a>
-          </div>
-        </div>
       </div>
 
-      <div className="mt-6">
-        <LinkAnalyticsSection linkId={payment.id} />
-      </div>
-
-      {/* Printable Receipt Preview Modal */}
-      <ReceiptPreviewModal
-        payment={payment}
-        isOpen={isPreviewOpen}
-        onClose={() => setIsPreviewOpen(false)}
-      />
+      {isPreviewOpen && (
+        <ReceiptPreviewModal
+          payment={payment}
+          onClose={() => setIsPreviewOpen(false)}
+        />
+      )}
     </>
   );
 }

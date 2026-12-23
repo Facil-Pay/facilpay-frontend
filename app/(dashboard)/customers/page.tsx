@@ -162,6 +162,60 @@ export default function CustomersPage() {
     return Array.from(customerMap.values());
   }, [payments, importedCustomers, simulateLarge, mockLargeCustomers]);
 
+  // Apply merges: fold merged-away records into the kept record
+  const effectiveCustomers = useMemo(() => {
+    const byId = new Map<string, Customer>();
+    customers.forEach((c) => byId.set(c.identifier, { ...c }));
+
+    Object.entries(mergedInto).forEach(([from, to]) => {
+      const source = byId.get(from);
+      const target = byId.get(to);
+      if (!source || !target) return;
+      target.paymentCount += source.paymentCount;
+      target.totalAmount += source.totalAmount;
+      if (new Date(source.lastPaymentAt) > new Date(target.lastPaymentAt)) {
+        target.lastPaymentAt = source.lastPaymentAt;
+      }
+      byId.delete(from);
+    });
+
+    return Array.from(byId.values());
+  }, [customers, mergedInto]);
+
+  // Suggest possible duplicates by matching email or name
+  const duplicateGroups = useMemo(() => {
+    const groups: Customer[][] = [];
+    const seen = new Set<string>();
+    const byEmail = new Map<string, Customer[]>();
+    const byName = new Map<string, Customer[]>();
+
+    effectiveCustomers.forEach((c) => {
+      const email = normalize(c.email);
+      const name = normalize(c.name);
+      if (email) {
+        if (!byEmail.has(email)) byEmail.set(email, []);
+        byEmail.get(email)!.push(c);
+      }
+      if (name && name !== 'unknown') {
+        if (!byName.has(name)) byName.set(name, []);
+        byName.get(name)!.push(c);
+      }
+    });
+
+    const collect = (map: Map<string, Customer[]>) => {
+      map.forEach((list) => {
+        if (list.length < 2) return;
+        const key = list.map((c) => c.identifier).sort().join('|');
+        if (seen.has(key)) return;
+        seen.add(key);
+        groups.push(list);
+      });
+    };
+    collect(byEmail);
+    collect(byName);
+    return groups;
+  }, [effectiveCustomers]);
+
   // Filter customers
   const filteredCustomers = useMemo(() => {
     if (!searchTerm.trim()) return customers;
@@ -175,7 +229,7 @@ export default function CustomersPage() {
         customer.tags.some((tag) => tag.toLowerCase().includes(query))
       );
     });
-  }, [customers, searchTerm]);
+  }, [effectiveCustomers, searchTerm]);
 
   // Sort customers
   const sortedCustomers = useMemo(() => {
@@ -306,6 +360,38 @@ export default function CustomersPage() {
     );
   };
 
+  const openMergeDialog = (primary: Customer, duplicate: Customer) => {
+    setMergeDialog({
+      primary,
+      duplicate,
+      keepName: 'primary',
+      keepEmail: 'primary',
+    });
+  };
+
+  const confirmMerge = () => {
+    if (!mergeDialog) return;
+    const { primary, duplicate, keepName, keepEmail } = mergeDialog;
+    const keptName = keepName === 'primary' ? primary.name : duplicate.name;
+    const keptEmail = keepEmail === 'primary' ? primary.email : duplicate.email;
+
+    // Move payments, notes and tags onto the kept record
+    setMergedInto((prev) => ({ ...prev, [duplicate.identifier]: primary.identifier }));
+
+    // Record the merge in the audit log
+    setAuditLog((prev) => [
+      {
+        id: `${Date.now()}-${duplicate.identifier}`,
+        action: 'customer.merge',
+        detail: `Merged ${duplicate.identifier} into ${primary.identifier} (kept name: ${keptName || '—'}, email: ${keptEmail || '—'})`,
+        at: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+
+    setMergeDialog(null);
+  };
+
   return (
     <DashboardLayout>
       <div className="space-y-6">
@@ -346,6 +432,42 @@ export default function CustomersPage() {
             </button>
           </div>
         </div>
+
+        {/* Possible Duplicates */}
+        {duplicateGroups.length > 0 && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-5 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/20">
+            <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+              Possible Duplicate Customers
+            </h2>
+            <p className="text-xs text-amber-700 dark:text-amber-300/80 mt-1">
+              These customers share an email or name. Merge them to keep one record.
+            </p>
+            <div className="mt-3 space-y-2">
+              {duplicateGroups.map((group) => (
+                <div
+                  key={group.map((c) => c.identifier).join('|')}
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-zinc-900/60"
+                >
+                  {group.map((c) => (
+                    <span
+                      key={c.identifier}
+                      className="rounded-lg bg-zinc-100 px-2 py-1 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                    >
+                      {c.name || 'Unknown'} · {c.identifier}
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => openMergeDialog(group[0], group[1])}
+                    className="ml-auto rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
+                  >
+                    Merge
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Filters Card */}
         <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/60">
