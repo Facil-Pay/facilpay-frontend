@@ -397,6 +397,7 @@ Extended reference docs live in the `docs/` folder.
 | [docs/components.md](docs/components.md) | Every `components/ui/` export — props, variants, accessibility notes |
 | [docs/deployment.md](docs/deployment.md) | Vercel and Docker/self-hosted deployment, environment variables, security headers, mainnet checklist |
 | [docs/security.md](docs/security.md) | CSP and security headers, step-up 2FA, browser storage rules, network mode and responsible disclosure |
+| [docs/webhooks.md](docs/webhooks.md) | Merchant webhook setup, test events, Node.js/Python signature verification, retries, rotation, and idempotency |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Environment, wallet, Stellar network, build, lint and Playwright troubleshooting plus FAQ |
 
 ---
